@@ -1,0 +1,18 @@
+# HELP mail_snooze_last_run_timestamp_seconds Start of the last run.
+# TYPE mail_snooze_last_run_timestamp_seconds gauge
+mail_snooze_last_run_timestamp_seconds 1797760800
+# HELP mail_snooze_last_success_timestamp_seconds Start of the last run in which every account succeeded.
+# TYPE mail_snooze_last_success_timestamp_seconds gauge
+mail_snooze_last_success_timestamp_seconds 1797760800
+# HELP mail_snooze_waiting_messages Snoozed messages that are not due yet.
+# TYPE mail_snooze_waiting_messages gauge
+mail_snooze_waiting_messages{account="a@example.org"} 1
+# HELP mail_snooze_unscheduled_messages Messages in the snooze folder without a due time, left alone.
+# TYPE mail_snooze_unscheduled_messages gauge
+mail_snooze_unscheduled_messages{account="a@example.org"} 1
+# HELP mail_snooze_returned_total Messages brought back to the Inbox.
+# TYPE mail_snooze_returned_total counter
+mail_snooze_returned_total{account="a@example.org"} 1
+# HELP mail_snooze_errors_total Accounts that failed and moves the server refused.
+# TYPE mail_snooze_errors_total counter
+mail_snooze_errors_total{account="a@example.org"} 0
