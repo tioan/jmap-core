@@ -1,10 +1,11 @@
 # jmap-core
 
-A small JMAP client for mail tools, and `jmap-snooze`, a job that brings snoozed mail back to the Inbox when it is due. Go, standard library only, so there is no dependency to vendor or to bump. MIT licence.
+A small JMAP client for mail tools, `jmap-snooze`, a job that brings snoozed mail back to the Inbox when it is due, and `jmap-archive-sort`, which sorts archived mail with the account's Sieve rules. Go, standard library only, so there is no dependency to vendor or to bump. MIT licence.
 
 JMAP is the mail protocol of RFC 8620 and RFC 8621. The library is written for and tested against [Stalwart](https://stalw.art), and it speaks to any server that follows the RFCs.
 
 - [`jmap-snooze`](#jmap-snooze): snooze mail to a date. A mail program only has to put a message in a folder and set a keyword; the job does the rest, with the browser closed. The Bulwark webmail plugin [`bulwark-snooze`](https://github.com/tioan/bulwark-snooze) does exactly that.
+- [`jmap-archive-sort`](#jmap-archive-sort): sort what the user archives with the account's own Sieve rules, given a program that runs a Sieve script.
 - [The library](#the-library): session, folders, moves with a log and a revert, Prometheus text, accounts config.
 
 ## jmap-snooze
@@ -71,6 +72,44 @@ JSON, unknown fields are refused:
 ### Metrics
 
 With prefix `mail_snooze_` the metric names are: `last_run_timestamp_seconds`, `last_success_timestamp_seconds`, `waiting_messages`, `unscheduled_messages`, `returned_total`, `errors_total` (the last four per account). The exact output of a run is `cmd/jmap-snooze/testdata/metrics.golden`.
+
+## jmap-archive-sort
+
+A mail program archives a message by moving it into the archive folder. Run this from a timer every minute: it replays the account's active Sieve script, every rule, on what reached the archive folder since the last run. A message a rule files elsewhere moves there. A message the rules keep, or file into the Inbox, stays archived. `discard`, `reject`, `redirect`, `vacation` and `notify` are counted and never done.
+
+**It needs a replay program.** The Sieve script is run by a separate program that is not part of this repository (a Sieve interpreter must come from somewhere; this tool only drives one). The tool starts it once per account, as `sieve-replay` from the `PATH`, or the `replay` field of the config, or `--replay`. The protocol is one JSON object per line on standard input, one JSON answer per message on standard output:
+
+```
+{"setup":{"user":"a@example.org","active":"main","scripts":{"main":"<text>"},"globals":{"name":"<text>"},"mailboxes":["Inbox","Archive","Invoices"]}}
+{"message":"M1","size":1234,"from":"s@example.net","to":"a@example.org"}
+<1234 bytes of the message>
+{"add_mailbox":"New/Sub"}
+```
+
+The answer to a message line is `{"message":"M1","actions":[{"type":"fileinto","folder":"Invoices","create":false,"mailbox_id":"","special_use":"","flags":[]}]}`, or `{"message":"M1","error":"text"}` when the script could not run. `type` is `keep`, `fileinto`, `discard`, `reject`, `redirect`, `vacation` or `notify`. `add_mailbox` tells the program about a folder that a `fileinto :create` of this run made; it gets no answer. The tests use their own test binary as the replay program, with a few rules on the subject of a message.
+
+**The archive folder** is the mailbox with the `archive` role, else the top-level folder named `Archive` (names compared as Stalwart compares them: trimmed, without case; a subfolder of that name is not it). An account with neither is skipped quietly.
+
+**What is read.** The Email state per account is kept in `archive-sort-state.json` in `--log-dir`. A later run asks `Email/changes` and looks only at changed messages that are in the archive folder. Without a state, or when the server lost it (`cannotCalculateChanges`), it reads the whole folder once. The state moves on only when no move failed, so a refused move is tried again.
+
+**Envelope.** The server's envelope is not stored with a message, so the tool takes the recipient from the topmost `Delivered-To` header, else from the first `Received: ... for <address>;`, and the sender from `Return-Path`. A leading `From ` line (a message saved from a mailbox file) is skipped. The parse stops at the first malformed header line. A script that tests the envelope sees the nearest guess.
+
+```sh
+go install github.com/tioan/jmap-core/cmd/jmap-archive-sort@latest
+jmap-archive-sort --config config.json                          # dry run: what would move
+jmap-archive-sort --config config.json --list                   # and one line per planned move
+jmap-archive-sort --config config.json --apply --log-dir D      # move; one log per run in D
+jmap-archive-sort --config config.json --apply --log-dir D --metrics FILE
+jmap-archive-sort --config config.json --revert LOG
+```
+
+The config is the one of `jmap-snooze` for `url`, `apiBase` and `accounts`, plus `replay` (the program), `globals` (name to the file with the text of a global script an account script includes), `hashAccountLabels` and `labelSalt`. Unknown fields are refused. `--replay` and `--global NAME=FILE` override the config, `--account USER` limits a run (repeatable), `--metrics-prefix` sets the prefix of the metric names (default `jmap_archive_sort_`).
+
+- **One log per run that moved something:** `D/archive-sort-<UTC time>.jsonl`. `--revert LOG` puts that run back. Stop the timer first: a reverted message is in the archive folder again and changed, so the next run would sort it again. A message that was moved on since is left alone and reported.
+- **A failing account does not stop the others.** The run exits 1, metrics are written, and the heartbeat `last_success_timestamp_seconds` stays where it was. A run limited with `--account` never sets the heartbeat.
+- **A `fileinto :create` with an unusable name** (an empty part, as in `a//b`) files into the Inbox and is counted as a missing folder, so it does not fail the account at every run.
+- **Metrics:** `last_success_timestamp_seconds`, then per account `moved_total`, `failed_total`, `errors_total` (messages the replay could not run, counted when the run completed) and `archived_messages` (no sample when the folder could not be counted).
+- **Exit status:** 0 served, 1 an account or a move failed, 2 usage or config, 3 state or metrics could not be written.
 
 ## The library
 
