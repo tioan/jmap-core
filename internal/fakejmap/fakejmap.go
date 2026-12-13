@@ -1,6 +1,7 @@
 // Package fakejmap is an in-memory JMAP server for the tests of this module:
 // the methods the tools use (Mailbox/get, Mailbox/set, Email/query,
-// Email/get, Email/set), with the strictness a lenient fake would lack.
+// Email/get, Email/set, Email/changes, SieveScript/query, SieveScript/get and
+// blob downloads), with the strictness a lenient fake would lack.
 //
 // It announces PublicHost, like a server behind a proxy, so a client has to
 // reach it through an API base. Tests may read and change its state while no
@@ -18,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,6 +46,15 @@ type Email struct {
 	MailboxIDs map[string]bool
 	Keywords   map[string]bool
 	ReceivedAt string
+	// Changed is the Email state at which the message was added or last
+	// updated (Email/changes).
+	Changed int
+}
+
+// Script is a Sieve script of the fake account.
+type Script struct {
+	ID, Name string
+	Active   bool
 }
 
 // Server is the fake JMAP server with one account, "a1".
@@ -56,6 +67,17 @@ type Server struct {
 	Mu        sync.Mutex
 	Mailboxes map[string]*Mailbox
 	Emails    map[string]*Email
+	// Blobs are the downloadable blobs by id. A message's blob is
+	// "blob-<id>", a script's "script-<id>". Without an entry a download
+	// answers a placeholder text.
+	Blobs map[string]string
+	// Scripts are the account's Sieve scripts; the blob of one is
+	// "script-<id>".
+	Scripts []Script
+	// EmailSeq is the Email state: it grows with every added or updated
+	// message. A sinceState that is not a number it has reached or passed
+	// is answered with cannotCalculateChanges.
+	EmailSeq int
 	// Calls are the method names of the requests that reached the API, in
 	// order (a request refused as busy is not among them).
 	Calls []string
@@ -90,6 +112,7 @@ func New(t *testing.T) *Server {
 		T:          t,
 		Mailboxes:  map[string]*Mailbox{},
 		Emails:     map[string]*Email{},
+		Blobs:      map[string]string{},
 		MaxGet:     3,
 		FailUpdate: map[string]bool{},
 		RejectAuth: map[string]bool{},
@@ -117,7 +140,8 @@ func (f *Server) AddEmail(id, received string, mailboxes ...string) {
 	for _, mb := range mailboxes {
 		m[mb] = true
 	}
-	f.Emails[id] = &Email{ID: id, MailboxIDs: m, Keywords: map[string]bool{}, ReceivedAt: received}
+	f.EmailSeq++
+	f.Emails[id] = &Email{ID: id, MailboxIDs: m, Keywords: map[string]bool{}, ReceivedAt: received, Changed: f.EmailSeq}
 }
 
 // Seed is a small account: Inbox, Archive with a subfolder, Sent.
@@ -219,6 +243,10 @@ func (f *Server) handle(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		if body, ok := f.Blobs[parts[1]]; ok {
+			_, _ = w.Write([]byte(body))
+			return
+		}
 		fmt.Fprintf(w, "blob %s %s", parts[1], r.URL.Query().Get("accept"))
 	default:
 		http.NotFound(w, r)
@@ -291,7 +319,13 @@ func (f *Server) method(method string, args map[string]json.RawMessage) (any, st
 			if m.Role != "" {
 				role = m.Role
 			}
-			list = append(list, map[string]any{"id": m.ID, "name": m.Name, "parentId": parent, "role": role})
+			total := 0
+			for _, e := range f.Emails {
+				if e.MailboxIDs[m.ID] {
+					total++
+				}
+			}
+			list = append(list, map[string]any{"id": m.ID, "name": m.Name, "parentId": parent, "role": role, "totalEmails": total})
 		}
 		return map[string]any{"list": list, "state": "s"}, ""
 	case "Mailbox/set":
@@ -336,7 +370,53 @@ func (f *Server) method(method string, args map[string]json.RawMessage) (any, st
 		var list []map[string]any
 		for _, id := range ids {
 			if e, ok := f.Emails[id]; ok {
-				list = append(list, map[string]any{"id": e.ID, "mailboxIds": e.MailboxIDs, "keywords": e.Keywords, "receivedAt": e.ReceivedAt})
+				list = append(list, map[string]any{"id": e.ID, "blobId": "blob-" + e.ID, "mailboxIds": e.MailboxIDs, "keywords": e.Keywords, "receivedAt": e.ReceivedAt})
+			}
+		}
+		return map[string]any{"list": list, "state": strconv.Itoa(f.EmailSeq)}, ""
+	case "Email/changes":
+		var since string
+		_ = json.Unmarshal(args["sinceState"], &since)
+		var maxChanges int
+		_ = json.Unmarshal(args["maxChanges"], &maxChanges)
+		n, err := strconv.Atoi(since)
+		if err != nil || n > f.EmailSeq {
+			return nil, "cannotCalculateChanges"
+		}
+		var changed []*Email
+		for _, e := range f.Emails {
+			if e.Changed > n {
+				changed = append(changed, e)
+			}
+		}
+		sort.Slice(changed, func(i, j int) bool { return changed[i].Changed < changed[j].Changed })
+		// A page ends after maxChanges messages, and its new state is the
+		// one of the last message in it, so that the next page goes on there.
+		newState, more := f.EmailSeq, false
+		if maxChanges > 0 && len(changed) > maxChanges {
+			changed, more = changed[:maxChanges], true
+			newState = changed[len(changed)-1].Changed
+		}
+		updated := []string{}
+		for _, e := range changed {
+			updated = append(updated, e.ID)
+		}
+		return map[string]any{"oldState": since, "newState": strconv.Itoa(newState), "hasMoreChanges": more, "created": []string{}, "updated": updated, "destroyed": []string{}}, ""
+	case "SieveScript/query":
+		ids := []string{}
+		for _, s := range f.Scripts {
+			ids = append(ids, s.ID)
+		}
+		return map[string]any{"ids": ids}, ""
+	case "SieveScript/get":
+		var ids []string
+		_ = json.Unmarshal(args["ids"], &ids)
+		var list []map[string]any
+		for _, s := range f.Scripts {
+			for _, id := range ids {
+				if id == s.ID {
+					list = append(list, map[string]any{"id": s.ID, "name": s.Name, "blobId": "script-" + s.ID, "isActive": s.Active})
+				}
 			}
 		}
 		return map[string]any{"list": list}, ""
@@ -442,6 +522,8 @@ func (f *Server) emailSet(args map[string]json.RawMessage) any {
 				target[key] = true
 			}
 		}
+		f.EmailSeq++
+		e.Changed = f.EmailSeq
 		updated[id] = nil
 	}
 	return map[string]any{"updated": updated, "notUpdated": notUpdated}

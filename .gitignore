@@ -1,3 +1,6 @@
 *.test
 *.out
 /jmap-snooze
+/jmap-archive-sort
+/cmd/jmap-snooze/jmap-snooze
+/cmd/jmap-archive-sort/jmap-archive-sort
