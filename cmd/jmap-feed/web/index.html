@@ -1,0 +1,41 @@
+{{define "content"}}
+{{$csrf := .Session.CSRF}}
+{{with .Data}}
+<section class="bar">
+  <span>Mail arrives in <code>{{.Folder}}</code>. Last read: {{when .Status.LastRun}}{{if .Status.LastError}} · <span class="error-text">{{.Status.LastError}}</span>{{end}}</span>
+  <form method="post" action="/sync"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="back" value="/"><button>Read now</button></form>
+  <a class="button primary" href="/new">Add newsletter</a>
+</section>
+{{if .Rows}}
+<table class="list">
+<thead><tr><th>Newsletter</th><th>Rule</th><th>Mails</th><th>Last mail</th><th>Feed</th><th></th></tr></thead>
+<tbody>
+{{range .Rows}}
+<tr>
+  <td><a href="/n/{{.ID}}">{{.Title}}</a></td>
+  <td>{{matchLabel .Match}}<br><small>{{actionLabel .Action}}</small></td>
+  <td>{{.Count}}</td>
+  <td>{{when .LastMail}}</td>
+  <td class="feed"><input readonly value="{{.FeedURL}}" id="f-{{.ID}}" aria-label="Feed URL of {{.Title}}"><button type="button" data-copy="f-{{.ID}}">Copy</button></td>
+  <td><a href="/n/{{.ID}}/preview">Preview</a></td>
+</tr>
+{{end}}
+</tbody>
+</table>
+{{else}}
+<p>No newsletters yet. Add one, or start from a sender below.</p>
+{{end}}
+{{if .Status.Unmatched}}
+<h2>Mail no newsletter takes</h2>
+<table class="list">
+<thead><tr><th>Sender</th><th>Mails</th><th></th></tr></thead>
+<tbody>
+{{range .Status.Unmatched}}
+<tr><td>{{if .Name}}{{.Name}} &lt;{{.Email}}&gt;{{else}}{{.Email}}{{end}}</td><td>{{.Count}}</td>
+<td><a href="/new?kind=from&amp;value={{.Email}}&amp;title={{if .Name}}{{.Name}}{{else}}{{.Email}}{{end}}">Make a newsletter</a></td></tr>
+{{end}}
+</tbody>
+</table>
+{{end}}
+{{end}}
+{{end}}

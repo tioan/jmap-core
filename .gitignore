@@ -2,5 +2,8 @@
 *.out
 /jmap-snooze
 /jmap-archive-sort
+/jmap-feed
 /cmd/jmap-snooze/jmap-snooze
 /cmd/jmap-archive-sort/jmap-archive-sort
+/cmd/jmap-feed/jmap-feed
+/jmap-feed

@@ -1,0 +1,4 @@
+{{define "content"}}
+<p>{{.Data}}</p>
+{{if not .Session}}{{if .OIDC}}<p><a class="button" href="/login">Log in</a></p>{{end}}{{end}}
+{{end}}

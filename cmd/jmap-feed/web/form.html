@@ -1,0 +1,45 @@
+{{define "content"}}
+{{$csrf := .Session.CSRF}}
+{{with .Data}}
+<form method="post" class="edit" action="{{if .New}}/new{{else}}/n/{{.Newsletter.ID}}{{end}}">
+  <input type="hidden" name="csrf" value="{{$csrf}}">
+  <label>Title <input name="title" value="{{.Newsletter.Title}}" required maxlength="200"></label>
+  <fieldset>
+    <legend>Which mail</legend>
+    <label>Match by
+      <select name="kind">
+        <option value="from" {{if eq .Newsletter.Match.Kind "from"}}selected{{end}}>Sender address</option>
+        <option value="domain" {{if eq .Newsletter.Match.Kind "domain"}}selected{{end}}>Sender domain</option>
+        <option value="tag" {{if eq .Newsletter.Match.Kind "tag"}}selected{{end}}>+tag of the recipient address</option>
+        <option value="folder" {{if eq .Newsletter.Match.Kind "folder"}}selected{{end}}>Subfolder of {{.Folder}}</option>
+      </select>
+    </label>
+    <label>Value <input name="value" value="{{.Newsletter.Match.Value}}" required maxlength="254" placeholder="news@example.org, example.org, tag or folder"></label>
+  </fieldset>
+  <fieldset>
+    <legend>Afterwards</legend>
+    <label>The mail
+      <select name="action">
+        <option value="keep" {{if eq .Newsletter.Action.Kind "keep"}}selected{{end}}>stays as it is</option>
+        <option value="read" {{if eq .Newsletter.Action.Kind "read"}}selected{{end}}>is marked read</option>
+        <option value="move" {{if eq .Newsletter.Action.Kind "move"}}selected{{end}}>is moved to the folder</option>
+      </select>
+    </label>
+    <label>Folder (for moving) <input name="folder" value="{{.Newsletter.Action.Folder}}" maxlength="254" placeholder="Archive/Newsletters"></label>
+  </fieldset>
+  <p><button class="primary">{{if .New}}Add{{else}}Save{{end}}</button> <a href="/">Cancel</a></p>
+</form>
+{{if not .New}}
+<section>
+  <h2>Feed</h2>
+  <p class="feed"><input readonly value="{{.FeedURL}}" id="feed-url" aria-label="Feed URL"><button type="button" data-copy="feed-url">Copy</button></p>
+  <p>Anyone with this address can read the feed. A new address makes the old one stop working.</p>
+  <div class="actions">
+    <a class="button" href="/n/{{.Newsletter.ID}}/preview">Preview</a>
+    <form method="post" action="/n/{{.Newsletter.ID}}/rotate"><input type="hidden" name="csrf" value="{{$csrf}}"><button>New feed address</button></form>
+    <form method="post" action="/n/{{.Newsletter.ID}}/delete"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="danger">Delete newsletter</button></form>
+  </div>
+</section>
+{{end}}
+{{end}}
+{{end}}
