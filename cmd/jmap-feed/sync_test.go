@@ -137,6 +137,42 @@ func TestMoveActionKeepsTheMailInTheFeed(t *testing.T) {
 	}
 }
 
+func TestMoveTargetPublishesOnlyMailThisServiceMoved(t *testing.T) {
+	cfg := testConfig(t)
+	f := newsletterFake(t)
+	addMail(f, "m1", "2026-12-01T08:00:00Z", "news@github.example", "me@example.org", "Digest", `<p>digest</p>`, "nl")
+	// Matching mail that was never in the newsletter folder: it was
+	// archived by hand and must stay private.
+	addMail(f, "m2", "2026-12-01T09:00:00Z", "noreply@github.example", "me@example.org", "Your recovery code", `<p>secret</p>`, "arch")
+	st, _ := openStore(cfg.StateDir)
+	n, _ := st.add("a@example.org", Newsletter{Title: "GitHub", Match: Match{"domain", "github.example"}, Action: Action{Kind: "move", Folder: "Archive"}}, time.Now())
+	c := newCache()
+	sy := syncerFor(t, cfg, f, st, c)
+	for run := 1; run <= 2; run++ {
+		sy.syncAccount(context.Background(), testAccounts()[0])
+		s, _ := c.status("a@example.org")
+		if s.LastError != "" {
+			t.Fatal(s.LastError)
+		}
+		fs, _ := c.feed("a@example.org", n.ID)
+		if run == 1 {
+			// The first run reads the mail in the newsletter folder, then moves it.
+			if got := f.Where("m1"); len(got) != 1 || got[0] != "arch" {
+				t.Fatalf("m1 is in %v", got)
+			}
+			if !f.HasKeyword("m1", movedKeyword) || f.HasKeyword("m2", movedKeyword) {
+				t.Fatal("keyword of the move")
+			}
+		}
+		if fs == nil || fs.Count != 1 || len(fs.Entries) != 1 || fs.Entries[0].EmailID != "m1" {
+			t.Fatalf("run %d: feed %+v", run, fs)
+		}
+	}
+	if _, ok := c.bodies["a@example.org"]["m2"]; ok {
+		t.Error("the body of a mail outside the feed was fetched")
+	}
+}
+
 func TestMoveIntoTheNewsletterFolderIsNotDone(t *testing.T) {
 	cfg := testConfig(t)
 	f := newsletterFake(t)

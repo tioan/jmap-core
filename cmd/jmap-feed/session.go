@@ -121,7 +121,9 @@ func (s *sessions) remove(id string) {
 	delete(s.byID, hashID(id))
 }
 
-// startLogin keeps a pending login and returns its cookie value.
+// startLogin keeps a pending login and returns its cookie value. When the
+// table is full, the oldest pending login makes room: refusing instead
+// would let anyone who fills it lock every user out.
 func (s *sessions) startLogin(l pendingLogin) string {
 	id := oidc.Random(32)
 	now := s.now()
@@ -132,7 +134,14 @@ func (s *sessions) startLogin(l pendingLogin) string {
 		s.expireLocked(now)
 	}
 	if len(s.pending) >= maxPending {
-		return ""
+		var oldest [32]byte
+		var t time.Time
+		for k, v := range s.pending {
+			if t.IsZero() || v.Created.Before(t) {
+				oldest, t = k, v.Created
+			}
+		}
+		delete(s.pending, oldest)
 	}
 	s.pending[hashID(id)] = &l
 	return id

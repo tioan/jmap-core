@@ -231,6 +231,24 @@ type address struct {
 	Email string `json:"email"`
 }
 
+// movedKeyword marks mail this service moved out of the newsletter folder.
+// Only mail with it is read in a newsletter's target folder: any other mail
+// there that matches the rule (an archived security notice of the same
+// sender, say) was never a newsletter and must not reach a feed. There is no
+// "$" in front: that namespace belongs to IANA.
+const movedKeyword = "jmap-feed"
+
+// moved reports whether the mail carries movedKeyword; JMAP keywords are
+// case-insensitive and servers may fold them.
+func (m *mail) moved() bool {
+	for k, on := range m.Keywords {
+		if on && strings.EqualFold(k, movedKeyword) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *mail) from() address {
 	if len(m.From) > 0 {
 		return m.From[0]
@@ -277,10 +295,19 @@ func (s *syncer) read(ctx context.Context, a account) (map[string]*feedState, []
 			}
 		}
 	}
+	targets := map[string]bool{}
+	for _, id := range target {
+		targets[id] = true
+	}
 	seen := map[string]bool{}
 	var ids []string
 	for _, mb := range sortedKeys(scan) {
-		got, err := c.Query(ctx, map[string]any{"inMailbox": mb})
+		filter := map[string]any{"inMailbox": mb}
+		if targets[mb] && !source[mb] {
+			// Of a target folder only the mail this service moved there.
+			filter["hasKeyword"] = movedKeyword
+		}
+		got, err := c.Query(ctx, filter)
 		if err != nil {
 			return nil, nil, 0, err
 		}
@@ -309,7 +336,7 @@ func (s *syncer) read(ctx context.Context, a account) (map[string]*feedState, []
 		}
 		taken := false
 		for _, n := range newsletters {
-			inTarget := target[n.ID] != "" && m.MailboxIDs[target[n.ID]]
+			inTarget := target[n.ID] != "" && m.MailboxIDs[target[n.ID]] && m.moved()
 			if !inSource && !inTarget {
 				continue
 			}
@@ -471,7 +498,11 @@ func action(n Newsletter, m *mail, source map[string]bool, folders *jmapcore.Fol
 				remove[mb] = folders.Path(mb)
 			}
 		}
-		return jmapcore.Move{Email: m.ID, Remove: remove, Add: []string{n.Action.Folder}}, true
+		mv := jmapcore.Move{Email: m.ID, Remove: remove, Add: []string{n.Action.Folder}}
+		if !m.moved() {
+			mv.Keywords = []string{movedKeyword}
+		}
+		return mv, true
 	}
 	return jmapcore.Move{}, false
 }

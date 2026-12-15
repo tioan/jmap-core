@@ -296,6 +296,31 @@ func TestSessionTimeouts(t *testing.T) {
 	}
 }
 
+func TestFullLoginTableDropsTheOldestLogin(t *testing.T) {
+	s := newSessions(time.Hour, 24*time.Hour)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	first := s.startLogin(pendingLogin{Next: "/first"})
+	for i := 1; i < maxPending; i++ {
+		now = now.Add(time.Millisecond)
+		s.startLogin(pendingLogin{})
+	}
+	now = now.Add(time.Millisecond)
+	id := s.startLogin(pendingLogin{Next: "/new"})
+	if id == "" {
+		t.Fatal("a new login was refused")
+	}
+	if len(s.pending) != maxPending {
+		t.Fatalf("%d pending logins", len(s.pending))
+	}
+	if s.takeLogin(first) != nil {
+		t.Error("the oldest login was kept")
+	}
+	if l := s.takeLogin(id); l == nil || l.Next != "/new" {
+		t.Errorf("new login %+v", l)
+	}
+}
+
 func newsletterForm(csrf string) url.Values {
 	return url.Values{"csrf": {csrf}, "title": {"Shop"}, "kind": {"from"}, "value": {"News@Shop.example.com"}, "action": {"keep"}}
 }
@@ -405,7 +430,7 @@ func TestFeed(t *testing.T) {
 	}
 	b.header = http.Header{}
 	// A wrong token and an unknown id get the same answer.
-	for _, p := range []string{"/atom/" + n.ID + "/" + n.Token[:len(n.Token)-1] + "A", "/atom/" + n.ID + "/", "/atom/unknown/" + n.Token} {
+	for _, p := range []string{"/atom/" + n.ID + "/" + wrongToken(n.Token), "/atom/" + n.ID + "/", "/atom/unknown/" + n.Token} {
 		if rec := b.do("GET", p, nil); rec.Code != http.StatusNotFound {
 			t.Errorf("%s: %d", p, rec.Code)
 		}
@@ -634,4 +659,13 @@ func TestMetrics(t *testing.T) {
 			t.Errorf("metrics lack %q:\n%s", want, body)
 		}
 	}
+}
+
+// wrongToken is a token that differs from t in its last character.
+func wrongToken(t string) string {
+	c := byte('A')
+	if t[len(t)-1] == c {
+		c = 'B'
+	}
+	return t[:len(t)-1] + string(c)
 }

@@ -70,3 +70,25 @@ func TestSafeNext(t *testing.T) {
 		}
 	}
 }
+
+func TestFullLimiterDropsOnlyTheOldestBuckets(t *testing.T) {
+	l := newLimiter(1, 2)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	addr := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}) }
+	// One more address than the table holds, each newer than the last.
+	for i := 0; i <= maxBuckets; i++ {
+		now = now.Add(time.Microsecond)
+		l.allow(addr(i))
+	}
+	if n := len(l.buckets); n > maxBuckets || n < maxBuckets*9/10 {
+		t.Fatalf("%d buckets after the sweep", n)
+	}
+	if l.buckets[addr(0)] != nil {
+		t.Error("the oldest bucket was kept")
+	}
+	// The limits of the recent clients hold: their spent token is still spent.
+	if b := l.buckets[addr(maxBuckets-1)]; b == nil || b.tokens >= l.burst {
+		t.Fatal("a recent bucket was dropped")
+	}
+}

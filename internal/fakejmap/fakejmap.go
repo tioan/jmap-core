@@ -345,7 +345,8 @@ func (f *Server) method(method string, args map[string]json.RawMessage) (any, st
 		return f.mailboxSet(args), ""
 	case "Email/query":
 		var filter struct {
-			InMailbox string `json:"inMailbox"`
+			InMailbox  string `json:"inMailbox"`
+			HasKeyword string `json:"hasKeyword"`
 		}
 		_ = json.Unmarshal(args["filter"], &filter)
 		var sorts []struct {
@@ -362,7 +363,7 @@ func (f *Server) method(method string, args map[string]json.RawMessage) (any, st
 		_ = json.Unmarshal(args["limit"], &limit)
 		var ids []string
 		for _, e := range f.sortedEmails() {
-			if filter.InMailbox == "" || e.MailboxIDs[filter.InMailbox] {
+			if (filter.InMailbox == "" || e.MailboxIDs[filter.InMailbox]) && (filter.HasKeyword == "" || e.Keywords[filter.HasKeyword]) {
 				ids = append(ids, e.ID)
 			}
 		}

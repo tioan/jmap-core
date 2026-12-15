@@ -377,10 +377,6 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	l := oidc.NewLogin()
 	id := s.sessions.startLogin(pendingLogin{Login: l, Next: safeNext(r.URL.Query().Get("next"))})
-	if id == "" {
-		http.Error(w, "too many logins in progress", http.StatusServiceUnavailable)
-		return
-	}
 	setCookie(w, loginCookie, id, loginTimeout)
 	http.Redirect(w, r, s.oidc.AuthURL(l), http.StatusSeeOther)
 }

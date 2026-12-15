@@ -187,10 +187,16 @@ func (c *config) validate() error {
 	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("publicUrl must be a scheme and host, such as https://feeds.example.org")
 	}
+	u.Host = strings.ToLower(u.Host)
 	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
 		return errors.New("publicUrl must be https (http only for localhost)")
 	}
+	// The form a browser sends as Origin: host in lower case, no default
+	// port. Otherwise every form would fail the origin check.
 	u.Path = ""
+	if p := u.Port(); (u.Scheme == "https" && p == "443") || (u.Scheme == "http" && p == "80") {
+		u.Host = strings.TrimSuffix(u.Host, ":"+p)
+	}
 	c.public = u
 	c.PublicURL = u.String()
 

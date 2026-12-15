@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -113,15 +114,25 @@ func (l *limiter) allow(a netip.Addr) bool {
 	return true
 }
 
-// sweep drops the buckets that are full again; if that is not enough, all.
+// sweep drops the buckets that are full again; if that is not enough, the
+// least recently used, down to nine tenths of maxBuckets, so that a flood
+// of addresses does not reset the limits of the clients still in use.
 func (l *limiter) sweep(now time.Time) {
 	for k, b := range l.buckets {
 		if b.tokens+now.Sub(b.last).Seconds()*l.rate >= l.burst {
 			delete(l.buckets, k)
 		}
 	}
-	if len(l.buckets) >= maxBuckets {
-		l.buckets = map[netip.Addr]*bucket{}
+	if len(l.buckets) < maxBuckets {
+		return
+	}
+	keys := make([]netip.Addr, 0, len(l.buckets))
+	for k := range l.buckets {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return l.buckets[keys[i]].last.Before(l.buckets[keys[j]].last) })
+	for _, k := range keys[:len(keys)-maxBuckets*9/10] {
+		delete(l.buckets, k)
 	}
 }
 

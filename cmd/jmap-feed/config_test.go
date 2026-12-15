@@ -69,6 +69,23 @@ func TestLocalhostMayUseHTTP(t *testing.T) {
 	}
 }
 
+func TestPublicURLIsNormalised(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://Feeds.Example.ORG:443/": "https://feeds.example.org",
+		"https://feeds.example.org:8443": "https://feeds.example.org:8443",
+		"http://LOCALHOST:80":            "http://localhost",
+	} {
+		body := strings.Replace(goodConfig, "https://feeds.example.org/", in, 1)
+		c, err := loadConfig(writeConfig(t, body))
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		if c.PublicURL != want {
+			t.Errorf("%s: got %q, want %q", in, c.PublicURL, want)
+		}
+	}
+}
+
 func TestDirectories(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/x/config")
 	t.Setenv("XDG_STATE_HOME", "/x/state")
