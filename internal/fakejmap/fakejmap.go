@@ -49,6 +49,19 @@ type Email struct {
 	// Changed is the Email state at which the message was added or last
 	// updated (Email/changes).
 	Changed int
+	// Header and body fields, for tools that read them (all optional).
+	From, To  []Address
+	Subject   string
+	MessageID string
+	// HTML and Text are the bodies; Email/get lists the HTML one in
+	// htmlBody when there is one, else the text one.
+	HTML, Text string
+}
+
+// Address is a name and an address, as in JMAP's EmailAddress.
+type Address struct {
+	Name  string `json:"name,omitempty"`
+	Email string `json:"email"`
 }
 
 // Script is a Sieve script of the fake account.
@@ -367,10 +380,14 @@ func (f *Server) method(method string, args map[string]json.RawMessage) (any, st
 		if len(ids) > f.MaxGet {
 			return nil, "requestTooLarge"
 		}
+		var props []string
+		_ = json.Unmarshal(args["properties"], &props)
+		var fetchHTML bool
+		_ = json.Unmarshal(args["fetchHTMLBodyValues"], &fetchHTML)
 		var list []map[string]any
 		for _, id := range ids {
 			if e, ok := f.Emails[id]; ok {
-				list = append(list, map[string]any{"id": e.ID, "blobId": "blob-" + e.ID, "mailboxIds": e.MailboxIDs, "keywords": e.Keywords, "receivedAt": e.ReceivedAt})
+				list = append(list, e.object(props, fetchHTML))
 			}
 		}
 		return map[string]any{"list": list, "state": strconv.Itoa(f.EmailSeq)}, ""
@@ -527,6 +544,42 @@ func (f *Server) emailSet(args map[string]json.RawMessage) any {
 		updated[id] = nil
 	}
 	return map[string]any{"updated": updated, "notUpdated": notUpdated}
+}
+
+// object is the Email/get answer for a message: the given properties
+// (without any, the ones the tools read before the body fields existed).
+func (e *Email) object(props []string, fetchHTML bool) map[string]any {
+	all := map[string]any{"id": e.ID, "blobId": "blob-" + e.ID, "mailboxIds": e.MailboxIDs, "keywords": e.Keywords, "receivedAt": e.ReceivedAt}
+	if len(props) == 0 {
+		return all
+	}
+	addrs := func(a []Address) any {
+		if a == nil {
+			return nil
+		}
+		return a
+	}
+	all["from"], all["to"], all["subject"] = addrs(e.From), addrs(e.To), e.Subject
+	all["messageId"] = nil
+	if e.MessageID != "" {
+		all["messageId"] = []string{e.MessageID}
+	}
+	part, value := map[string]any{"partId": "1", "type": "text/plain"}, e.Text
+	if e.HTML != "" {
+		part, value = map[string]any{"partId": "1", "type": "text/html"}, e.HTML
+	}
+	all["htmlBody"] = []any{part}
+	all["bodyValues"] = map[string]any{}
+	if fetchHTML {
+		all["bodyValues"] = map[string]any{"1": map[string]any{"value": value, "isTruncated": false}}
+	}
+	out := map[string]any{"id": e.ID}
+	for _, p := range props {
+		if v, ok := all[p]; ok {
+			out[p] = v
+		}
+	}
+	return out
 }
 
 func (f *Server) sortedMailboxes() []*Mailbox {

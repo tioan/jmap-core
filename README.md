@@ -1,11 +1,12 @@
 # jmap-core
 
-A small JMAP client for mail tools, `jmap-snooze`, a job that brings snoozed mail back to the Inbox when it is due, and `jmap-archive-sort`, which sorts archived mail with the account's Sieve rules. Go, standard library only, so there is no dependency to vendor or to bump. MIT licence.
+A small JMAP client for mail tools, `jmap-snooze`, a job that brings snoozed mail back to the Inbox when it is due, `jmap-archive-sort`, which sorts archived mail with the account's Sieve rules, and `jmap-feed`, which serves newsletters as Atom feeds. Go, standard library only, so there is no dependency to vendor or to bump. MIT licence.
 
 JMAP is the mail protocol of RFC 8620 and RFC 8621. The library is written for and tested against [Stalwart](https://stalw.art), and it speaks to any server that follows the RFCs.
 
 - [`jmap-snooze`](#jmap-snooze): snooze mail to a date. A mail program only has to put a message in a folder and set a keyword; the job does the rest, with the browser closed. The Bulwark webmail plugin [`bulwark-snooze`](https://github.com/tioan/bulwark-snooze) does exactly that.
 - [`jmap-archive-sort`](#jmap-archive-sort): sort what the user archives with the account's own Sieve rules, given a program that runs a Sieve script.
+- [`jmap-feed`](#jmap-feed): newsletters from a mail folder as one Atom feed each, with a small web interface behind an OpenID Connect login, safe to run in public.
 - [The library](#the-library): session, folders, moves with a log and a revert, Prometheus text, accounts config.
 
 ## jmap-snooze
@@ -112,6 +113,110 @@ The config is the one of `jmap-snooze` for `url`, `apiBase` and `accounts`, plus
 - **Metrics:** `last_success_timestamp_seconds`, then per account `moved_total`, `failed_total`, `errors_total` (messages the replay could not run, counted when the run completed) and `archived_messages` (no sample when the folder could not be counted).
 - **Exit status:** 0 served, 1 an account or a move failed, 2 usage or config, 3 state or metrics could not be written.
 
+## jmap-feed
+
+Newsletters as feeds. Give newsletters an address of their own (an alias, or a `+tag` of yours), let a Sieve rule file them into a folder (`Newsletters` by default), and `jmap-feed` reads that folder over JMAP and serves one Atom feed per newsletter for a feed reader such as Miniflux. No second mail server: the mail arrives, is filtered for spam and stays where it is. A small web interface lists the newsletters with their feed addresses, adds and edits their rules, previews their mails and exports all feeds as OPML.
+
+It is one service: a web server and a loop that reads the mail every `interval`. It is meant to be reachable from the internet, behind a TLS reverse proxy; see [Running it in public](#running-it-in-public).
+
+**Rules.** A newsletter takes the mail in the folder (or a subfolder) that matches one of:
+
+- the sender's address (`from`), or the sender's domain and its subdomains (`domain`);
+- the `+tag` of a recipient address in To or Cc (`tag`): `me+shop@example.org` has the tag `shop`;
+- a subfolder of the newsletter folder (`folder`), for mail a Sieve rule already sorted.
+
+A mail goes to the first newsletter, in the order of the list, that takes it. Mail that none takes is listed by sender on the main page, with a link that makes a newsletter from it. Afterwards a newsletter's mail stays as it is, is marked read, or is moved to a folder outside the newsletter folder. A moved mail stays in its feed: the folder it was moved to is read as well, for the newsletter's rule.
+
+**What the feeds are made of.** Each read fetches the headers of the mail in the folders and the bodies of the newest `maxEntries` mails per newsletter that it does not have yet. The server decodes MIME and charsets (`fetchHTMLBodyValues`); the tool sanitises the HTML (below) and keeps the result in memory only. Nothing of the mail is written to disk. After a restart the feeds answer 503 with `Retry-After` until the first read is done, so a reader does not see them empty. A failed read keeps the feeds of the last good one.
+
+**Sanitising.** The mail's HTML is taken apart and written anew from an allowlist of elements and attributes. Scripts, styles, forms, frames, objects, SVG, comments, event handlers and `style` attributes are removed, links keep only http, https and mailto, images only http and https. Images of at most one pixel (tracking pixels) are removed; `stripImages` removes all images. Inline images (`cid:`) are not shown. Plain-text mail becomes paragraphs with clickable links. The preview shows a mail in a sandboxed frame whose policy forbids scripts, so that even a mistake of the sanitiser would not run code in the interface.
+
+### Run it
+
+```sh
+go install github.com/tioan/jmap-core/cmd/jmap-feed@latest
+jmap-feed --config config.json --check   # config, provider discovery, the URLs to register
+jmap-feed --config config.json --once    # read every account once, print what was found
+jmap-feed --config config.json           # serve
+```
+
+`--once` carries out the actions (mark read, move) as a normal read does. Without `--config` the config is `$XDG_CONFIG_HOME/jmap-feed/config.json`. The newsletters (rules, titles, feed tokens) are kept in `newsletters.json` (mode 0600) in `stateDir`, else `$STATE_DIRECTORY` (systemd's `StateDirectory=`), else `$XDG_STATE_HOME/jmap-feed`. Exit status: 0 stopped by a signal, or `--check`/`--once` worked; 1 a listener, the provider or a read of `--once` failed; 2 usage or config.
+
+### Config
+
+```json
+{
+  "url": "https://mail.example.org",
+  "apiBase": "http://127.0.0.1:8080",
+  "accounts": [
+    { "user": "a@example.org", "credential": "mail_a", "subject": "2f1c6e0a-..." },
+    { "user": "b@example.org", "credential": "mail_b", "subject": "93d0a4b1-..." }
+  ],
+  "folder": "Newsletters",
+  "fold": "stalwart",
+  "publicUrl": "https://feeds.example.org",
+  "listen": "127.0.0.1:8081",
+  "metricsListen": "127.0.0.1:9180",
+  "trustedProxies": ["127.0.0.1", "::1"],
+  "oidc": {
+    "issuer": "https://id.example.org",
+    "clientId": "jmap-feed",
+    "clientSecretCredential": "oidc_secret",
+    "userGroups": ["feeds"],
+    "adminGroups": ["admins"]
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `url`, `apiBase` | The mail server, as for `jmap-snooze`. |
+| `accounts` | `user` and its password source as for `jmap-snooze`, plus who owns the account: `subject`, the OIDC `sub` of the owner's login (required with `oidc`), or `remoteUser` (required with `trustedHeader`). One login owns at most one account. |
+| `folder` | Where newsletters arrive, with its subfolders. Default `Newsletters`. An account without it shows an error on the status page; making it is the job of whoever sets up the Sieve rule. |
+| `fold` | `exact` (default) or `stalwart`, as for `jmap-snooze`. |
+| `interval` | Between two reads, default `5m`, at least `30s`. Adding or changing a newsletter, and "Read now", start a read at once. |
+| `maxEntries` | Mails per feed, newest first, default 50 (1 to 500). |
+| `stripImages` | Remove all images from feeds and previews. |
+| `publicUrl` | Scheme and host the interface and the feeds are reached at. https; http only for `localhost`. |
+| `listen` | The interface and the feeds, default `127.0.0.1:8080`. |
+| `metricsListen` | Prometheus text at `/metrics`, default `127.0.0.1:9180`, `off` to switch it off. Never served on `listen`. |
+| `metricsPrefix`, `hashAccountLabels`, `labelSalt` | As for `jmap-snooze`; default prefix `jmap_feed_`. |
+| `trustedProxies` | Addresses or CIDRs whose `X-Forwarded-For` is believed, for the client address of rate limits and logs. |
+| `sessionIdle`, `sessionMax` | A login ends after so long without a request, and after so long in all. Defaults `8h` and `168h`. |
+| `oidc` | `issuer`, `clientId`, exactly one of `clientSecretCredential`, `clientSecretFile`, `clientSecretEnv`; `scopes` (default `profile email groups`, `openid` is always asked), `groupsClaim` (default `groups`), `userGroups`, `adminGroups`. |
+| `trustedHeader` | Instead of `oidc`: `proxies` (required), `userHeader` (default `Remote-User`), `groupsHeader` (default `Remote-Groups`, comma separated), `userGroups`, `adminGroups`. |
+| `stateDir` | Overrides where `newsletters.json` is kept. |
+
+Unknown fields are refused.
+
+### Login
+
+**OpenID Connect** (`oidc`): the authorization code flow with PKCE (S256), `state` and `nonce`, the provider found by discovery, the ID token's signature checked against the provider's keys (RS, PS, ES and EdDSA algorithms; never `none` or HMAC), its issuer, audience, authorized party, times and nonce. The client authenticates with `client_secret_basic`, or `client_secret_post` when the provider offers only that. Register at the provider, for a confidential client:
+
+- redirect URL `<publicUrl>/auth/callback`,
+- post-logout redirect URL `<publicUrl>/logged-out` (logout goes to the provider's `end_session_endpoint` when it has one).
+
+`--check` prints both. Nothing in the code is specific to one provider.
+
+**Who may log in.** Without `userGroups` and `adminGroups` every user of the issuer may log in; with them, only members (the `groupsClaim` of the ID token, else of userinfo). An admin also sees the status of every account. A login maps to a mail account by its `subject` only. The `sub` claim is set by the provider and cannot be changed by the user, unlike an email address, so a user cannot reach another account by changing their profile. A login without an account sees a page with its `sub` to give to the administrator.
+
+**Trusted header** (`trustedHeader`), off by default: for a reverse proxy that logs users in itself. The header counts only on connections from `proxies`; from any other address it is ignored.
+
+**Sessions** live in memory: a random id in the cookie `__Host-jmap-feed` (`Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`), the server keeps only its hash. A login always gets a new id. After a restart everyone logs in again, which with a provider session is a redirect and back.
+
+### Running it in public
+
+- **Feed addresses carry a secret.** A feed reader cannot log in, so a feed URL is `<publicUrl>/atom/<id>/<token>` with 256 random bits in the token. A wrong token and an unknown id both answer 404; the token is compared in constant time. "New feed address" on a newsletter's page replaces the token, and the old URL stops working. A URL is like a password: keep it out of access logs that others read (or strip the path there).
+- **Every form** is checked against a token bound to the session, and against `Origin` (or `Sec-Fetch-Site`) when the browser sends it. A login is bound to the browser that started it by a second `__Host-` cookie, and is good once for ten minutes. A return path after login is a path on this site only.
+- **Headers:** `Content-Security-Policy` without inline code (`default-src 'none'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'` plus the provider's logout origin), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy`, and `Strict-Transport-Security` when `publicUrl` is https. Pages are `Cache-Control: no-store`; feeds have an `ETag` and answer `If-None-Match` with 304.
+- **Limits:** forms at most 64 KiB, headers 16 KiB, read and write timeouts on the server. Per client address (an IPv6 address counts as its /64): 20 logins a minute, 120 feed requests a minute, 600 other requests a minute, each with a burst; over it the answer is 429 with `Retry-After`. Behind a proxy, set `trustedProxies`, or every client shares the proxy's budget.
+- **Users see only their own newsletters.** Another account's newsletter answers 404, whatever the request.
+- `/healthz` (always `ok`) and `/readyz` (503 until the first read of all accounts is done) need no login. Metrics are on `metricsListen` only.
+
+### Metrics
+
+With the default prefix: `jmap_feed_ready`, `last_pass_timestamp_seconds`, per account `last_run_timestamp_seconds`, `last_success_timestamp_seconds`, `errors_total`, `newsletters`, `feed_entries`, `unmatched_messages`, `actions_total`; and `logins_total{result}` (`ok`, `failed`, `refused`, `no_account`, `expired`), `feed_requests_total{result}` (`ok`, `not_modified`, `not_found`, `not_ready`), `rate_limited_total{class}`, `sessions`. Alert on `last_success_timestamp_seconds` falling behind and on `errors_total` rising.
+
 ## The library
 
 ```go
@@ -135,6 +240,8 @@ A dry run builds the `[]Move` and prints it; a real run checks it with `CheckExp
 | `metrics.go` | `WriteMetrics`, `WriteMetricsFile`, `AccountLabel`: Prometheus text for the textfile collector, prefix chosen by the tool. |
 | `accounts.go` | `Config`, `LoadConfig`, `ResolveAccounts`. |
 | `internal/fakejmap/` | The in-memory JMAP server of the tests. |
+| `internal/oidc/` | The OpenID Connect relying party of `jmap-feed`; `oidctest/` is a fake provider for tests. |
+| `internal/sanitize/` | The HTML sanitiser of `jmap-feed`. |
 
 ### Decisions worth knowing
 
@@ -167,6 +274,12 @@ go vet ./... && go test -race ./...
 ```
 
 The fake server is strict where a lenient one would hide mistakes: it rejects a patch path with an unescaped `/` or `~`, a query that is not sorted oldest first, and a `get` over the page limit it announced. It can also close the connection after it processed a call, without an answer. `UPDATE_GOLDEN=1 go test ./cmd/...` rewrites `testdata/metrics.golden`.
+
+The fake OpenID provider of `internal/oidc/oidctest` checks the client, the redirect URL and the PKCE verifier, and can be made to sign with another key, use another algorithm or issue tokens with wrong claims; the tests of `internal/oidc` and `cmd/jmap-feed` see each of these refused. The sanitiser has a fuzz test that checks the output never holds active markup and is stable when sanitised again:
+
+```sh
+go test ./internal/sanitize -run XXX -fuzz FuzzHTML -fuzztime 2m
+```
 
 ## Licence
 

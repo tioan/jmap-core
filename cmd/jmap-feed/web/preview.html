@@ -1,0 +1,18 @@
+{{define "content"}}
+{{with .Data}}
+<p><a href="/n/{{.Newsletter.ID}}">Edit</a> · the mails as they are in the feed, cleaned of scripts, styles and tracking pixels.</p>
+{{if .Entries}}
+<div class="preview">
+  <ol class="entries">
+  {{$sel := .Selected}}{{$id := .Newsletter.ID}}
+  {{range $i, $e := .Entries}}
+    <li{{if eq $i $sel}} class="selected"{{end}}><a href="/n/{{$id}}/preview?e={{$i}}">{{if $e.Subject}}{{$e.Subject}}{{else}}(no subject){{end}}</a><br><small>{{when $e.Received}}</small></li>
+  {{end}}
+  </ol>
+  <iframe src="/n/{{.Newsletter.ID}}/entry/{{.Selected}}" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="Selected mail"></iframe>
+</div>
+{{else}}
+<p>No mail yet. New rules take effect at the next read.</p>
+{{end}}
+{{end}}
+{{end}}

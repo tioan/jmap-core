@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{.Title}} · jmap-feed</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="/">jmap-feed</a>
+  {{with .Session}}
+  <nav>
+    {{if .Account}}<a href="/">Newsletters</a><a href="/new">Add</a><a href="/opml">OPML</a>{{end}}
+    <a href="/status">Status</a>
+  </nav>
+  <div class="who">
+    <span>{{.Name}}</span>
+    {{if $.OIDC}}
+    <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="link">Log out</button></form>
+    {{end}}
+  </div>
+  {{end}}
+</header>
+<main>
+<h1>{{.Title}}</h1>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{template "content" .}}
+</main>
+</body>
+</html>
